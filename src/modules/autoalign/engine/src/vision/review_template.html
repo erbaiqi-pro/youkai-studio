@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YOUKAI 锚点校对</title>
+<style>
+:root{color-scheme:dark;--surface:#24292e;--border:#40484e;--text:#eef2f6;--muted:#b9c1c8;--accent:#ebfa80}
+*{box-sizing:border-box}
+body{margin:0;background:#191d21;color:var(--text);font:16px system-ui,sans-serif}
+.page{max-width:1120px;margin:auto;padding:24px}
+h1{margin:0 0 16px;font-size:clamp(22px,3vw,30px)}
+p{margin:0;line-height:1.6}
+button,select{min-height:38px;padding:8px 12px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:inherit;font:inherit}
+button:not(:disabled){cursor:pointer}
+button:not(:disabled):hover,select:hover{border-color:#78858f}
+button:disabled,select:disabled{opacity:.5}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.primary{background:var(--accent);color:#1b2214;border-color:transparent;font-weight:650}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:20px}
+#choose{flex:1;min-width:0}
+#position{color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.workspace{display:grid;grid-template-columns:minmax(0,1fr) minmax(230px,280px);gap:20px;align-items:start}
+.stage{display:flex;justify-content:center;min-width:0;user-select:none}
+#frame{position:relative;min-width:0;max-width:100%;isolation:isolate;background:repeating-conic-gradient(#474d53 0% 25%,#3d4349 0% 50%) 0 0/18px 18px}
+#portrait{display:block;max-width:100%;max-height:min(77vh,850px)}
+.guide{position:absolute;touch-action:none}
+.guide::before,.guide::after{content:"";position:absolute}
+.guide::after{background:var(--line);box-shadow:0 0 2px 1px #171b20bf;pointer-events:none}
+.guide:hover,.guide:focus-within,.guide.dragging{z-index:1}
+.guide.dragging::after{box-shadow:0 0 0 1px var(--line),0 0 6px #171b20}
+.horizontal{left:0;right:0;top:var(--position);cursor:ns-resize}
+.horizontal::before{inset:-10px 0;height:20px}
+.horizontal::after{inset:-1px 0;height:2px}
+.vertical{top:0;bottom:0;left:var(--position);cursor:ew-resize}
+.vertical::before{inset:0 -10px;width:20px}
+.vertical::after{inset:0 -1px;width:2px}
+.handle{position:absolute;min-height:0;padding:4px 8px;border:1px solid #171b20;border-radius:4px;background:var(--line);color:#171b20;font-size:13px;font-weight:700;line-height:1.2;white-space:nowrap}
+.horizontal .handle:not(:disabled){right:8px;transform:translateY(-50%);cursor:ns-resize}
+.vertical .handle:not(:disabled){top:14px;transform:translateX(-50%);cursor:ew-resize}
+.controls{display:grid;gap:12px;padding:16px;border:1px solid var(--border);border-radius:8px;background:#1f2328}
+.hint,#notice{color:var(--muted);font-size:14px}
+#notice:empty{display:none}
+#notice.error{color:#ffb69a}
+[hidden]{display:none!important}
+@media(max-width:720px){.page{padding:16px}.workspace{grid-template-columns:minmax(0,1fr)}#portrait{max-height:62vh}.controls{padding:12px}}
+@media(max-width:420px){#choose{flex-basis:100%}}
+</style>
+</head>
+<body>
+<div class="page">
+    <h1>YOUKAI · 锚点校对</h1>
+    <nav class="toolbar" aria-label="素材校对">
+        <select id="choose" aria-label="当前素材"></select>
+        <span id="position"></span>
+        <button type="button" id="previous">上一张</button>
+        <button type="button" id="next">下一张</button>
+        <button type="button" id="save">保存索引</button>
+    </nav>
+    <main class="workspace">
+        <div class="stage">
+            <div id="frame" hidden>
+                <img id="portrait" alt="" draggable="false">
+                <div id="guides" hidden>
+                    <div class="guide horizontal" data-key="head_top_y" data-axis="y" data-start="0.28" style="--line:#54e9ed">
+                        <button class="handle" type="button" aria-label="发顶线，用上下方向键微调">发顶</button>
+                    </div>
+                    <div class="guide horizontal" data-key="chin_y" data-axis="y" data-start="0.53" style="--line:#ff7878">
+                        <button class="handle" type="button" aria-label="下巴线，用上下方向键微调">下巴</button>
+                    </div>
+                    <div class="guide vertical" data-key="face_center_x" data-axis="x" data-start="0.5" style="--line:#ffdf60">
+                        <button class="handle" type="button" aria-label="鼻梁线，用左右方向键微调">鼻梁</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="controls">
+            <p id="status"></p>
+            <p class="hint">拖动线条或彩色标签，让青线贴发顶、红线贴下巴、黄线穿过鼻梁。选中标签后可用方向键微调。</p>
+            <button class="primary" type="button" id="confirm">确认本张</button>
+            <p id="notice" role="status"></p>
+        </div>
+    </main>
+</div>
+<script>
+const data=__ANCHOR_DATA__;
+const names=Object.keys(data.files);
+const el=id=>document.getElementById(id);
+const image=el('portrait');
+const guides=Array.from(el('guides').querySelectorAll('.guide'),node=>({
+    node, button:node.querySelector('button'), key:node.dataset.key,
+    axis:node.dataset.axis, start:Number(node.dataset.start)
+}));
+const [topGuide,chinGuide]=guides;
+const edited=new Set();
+let index=0, previewReady=false, drag=null;
+
+for(const name of names){
+    const option=document.createElement('option');
+    option.textContent=name;
+    el('choose').append(option);
+}
+
+function currentRecord(){
+    return data.files[names[index]];
+}
+
+function extent(guide,source){
+    return guide.axis==='x' ? source.width : source.height;
+}
+
+function guidePosition(guide,record){
+    const size=extent(guide,record.source), value=record[guide.key];
+    return Number.isFinite(value) && value>=0 && value<size ? value : size*guide.start;
+}
+
+function draw(){
+    const record=currentRecord();
+    for(const guide of guides){
+        const fraction=guidePosition(guide,record)/extent(guide,record.source);
+        guide.node.style.setProperty('--position',fraction*100+'%');
+    }
+}
+
+function notice(text='',error=false){
+    el('notice').textContent=text;
+    el('notice').classList.toggle('error',error);
+}
+
+function updateStatus(){
+    const record=currentRecord();
+    if(!record){
+        el('status').textContent='没有可校对的素材。';
+    }else if(edited.has(index)){
+        el('status').textContent='已调整，待确认';
+    }else{
+        el('status').textContent=record.quality==='manual' ? '已人工确认' : record.reason || 'AI 已提取，等待校对';
+    }
+}
+
+function updatePreview(){
+    const record=currentRecord(), source=record?.source;
+    const loaded=Boolean(record?.review_image && image.complete && image.naturalWidth>0 &&
+        image.currentSrc===new URL(record.review_image,document.baseURI).href);
+    previewReady=Boolean(loaded && source && source.width>0 && source.height>0);
+    el('frame').hidden=!loaded;
+    el('guides').hidden=!previewReady;
+    el('confirm').disabled=!previewReady;
+    if(previewReady)draw();
+}
+
+function stopDrag(){
+    if(!drag)return;
+    const {guide,pointerId}=drag;
+    drag=null;
+    guide.node.classList.remove('dragging');
+    if(guide.node.hasPointerCapture(pointerId))guide.node.releasePointerCapture(pointerId);
+}
+
+function show(){
+    stopDrag();
+    const name=names[index], record=currentRecord();
+    el('choose').disabled=!names.length;
+    el('choose').selectedIndex=names.length ? index : -1;
+    el('position').textContent=names.length ? (index+1)+' / '+names.length : '';
+    el('previous').disabled=index===0;
+    el('next').disabled=index>=names.length-1;
+    el('save').disabled=!names.length;
+    el('confirm').textContent=index<names.length-1 ? '确认并下一张' : '确认本张';
+    notice();
+    updateStatus();
+    image.alt=name || '';
+    if(record?.review_image)image.src=record.review_image;
+    else image.removeAttribute('src');
+    updatePreview();
+}
+
+function moveGuide(guide,value){
+    const record=currentRecord(), size=extent(guide,record.source);
+    let min=0, max=size-.001;
+    const gap=Math.min(1,size/4);
+    if(guide===topGuide)max=Math.max(0,guidePosition(chinGuide,record)-gap);
+    if(guide===chinGuide)min=Math.min(max,guidePosition(topGuide,record)+gap);
+    const position=Math.min(max,Math.max(min,Math.round(value*1000)/1000));
+    if(position===record[guide.key])return;
+    record[guide.key]=position;
+    record.quality='needs_review';
+    if(!edited.has(index)){
+        edited.add(index);
+        updateStatus();
+        notice();
+    }
+    draw();
+}
+
+function cursorPosition(guide,event){
+    return guide.axis==='x' ? event.clientX : event.clientY;
+}
+
+function dragTo(event){
+    if(!drag || event.pointerId!==drag.pointerId)return;
+    const distance=cursorPosition(drag.guide,event)-drag.start;
+    if(!distance && !drag.moved)return;
+    drag.moved=true;
+    moveGuide(drag.guide,drag.value+distance*drag.pixelsPerPoint);
+}
+
+for(const guide of guides){
+    guide.node.addEventListener('pointerdown',event=>{
+        if(!previewReady || drag || !event.isPrimary || event.button!==0)return;
+        const record=currentRecord(), rect=image.getBoundingClientRect();
+        const displayedSize=guide.axis==='x' ? rect.width : rect.height;
+        if(!displayedSize)return;
+        drag={guide,pointerId:event.pointerId,start:cursorPosition(guide,event),
+            value:guidePosition(guide,record),pixelsPerPoint:extent(guide,record.source)/displayedSize,moved:false};
+        guide.button.focus({preventScroll:true});
+        guide.node.setPointerCapture(event.pointerId);
+        guide.node.classList.add('dragging');
+        event.preventDefault();
+    });
+    guide.node.addEventListener('pointermove',dragTo);
+    guide.node.addEventListener('pointerup',event=>{
+        if(drag?.pointerId!==event.pointerId)return;
+        dragTo(event);
+        stopDrag();
+    });
+    for(const eventName of ['pointercancel','lostpointercapture']){
+        guide.node.addEventListener(eventName,event=>{
+            if(drag?.pointerId===event.pointerId)stopDrag();
+        });
+    }
+    guide.button.addEventListener('keydown',event=>{
+        if(!previewReady || drag)return;
+        const [back,forward]=guide.axis==='x' ? ['ArrowLeft','ArrowRight'] : ['ArrowUp','ArrowDown'];
+        if(event.key!==back && event.key!==forward)return;
+        event.preventDefault();
+        const step=(event.key===back ? -1 : 1)*(event.shiftKey ? 10 : 1);
+        moveGuide(guide,guidePosition(guide,currentRecord())+step);
+    });
+}
+
+image.addEventListener('load',updatePreview);
+image.addEventListener('error',()=>{
+    updatePreview();
+    if(currentRecord()?.review_image)notice('预览图读取失败，请重新扫描该素材。',true);
+});
+el('confirm').onclick=()=>{
+    if(!previewReady)return;
+    const record=currentRecord(), source=record.source;
+    const {head_top_y:top,chin_y:chin,face_center_x:center}=record;
+    if(![top,chin,center].every(Number.isFinite) || top<0 || chin<=top || chin>=source.height || center<0 || center>=source.width){
+        notice('请拖动三条线完成定位，确保发顶线在下巴线上方。',true);
+        return;
+    }
+    record.detected=true;
+    record.quality='manual';
+    record.head_top_method='manual';
+    record.center_method='manual';
+    record.reason='';
+    edited.delete(index);
+    if(index<names.length-1){
+        index++;
+        show();
+    }else{
+        updateStatus();
+        notice('本张已确认，可以保存索引。');
+    }
+};
+el('choose').onchange=()=>{index=el('choose').selectedIndex;show();};
+el('previous').onclick=()=>{index--;show();};
+el('next').onclick=()=>{index++;show();};
+el('save').onclick=()=>{
+    const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
+    const url=URL.createObjectURL(blob), link=document.createElement('a');
+    link.href=url;
+    link.download='face_anchors.json';
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+    notice('已下载索引。请放回素材目录替换原索引，再在 Photoshop 刷新。');
+};
+show();
+</script>
+</body>
+</html>

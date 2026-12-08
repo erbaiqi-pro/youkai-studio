@@ -1,0 +1,16 @@
+build/
+release/
+发布/
+artifacts/
+归档/
+测试/
+tmp/
+工作数据/
+/YOUKAI 1.0/
+__pycache__/
+*.pyc
+tests/*.exe
+tests/run-*/
+.env
+.env.*
+!.env.example

@@ -1,0 +1,226 @@
+/* Photoshop host operations. Original templates/materials are never edited. */
+var YoukaiPS = (function () {
+    function bounds(layer){var b=layer.bounds;return [b[0].as('px'),b[1].as('px'),b[2].as('px'),b[3].as('px')];}
+    function decoded(file){try{return decodeURI(file.name);}catch(e){return file.name;}}
+    function layerAt(doc,path){var l=doc;for(var i=0;i<path.length;i++)l=l.layers[path[i]];return l;}
+    function isClipped(layer){
+        if(layer.typename==='ArtLayer')return layer.grouped;
+        var r=new ActionReference(),key=stringIDToTypeID('group');
+        r.putIdentifier(charIDToTypeID('Lyr '),layer.id);
+        var d=executeActionGet(r);
+        return d.hasKey(key) && d.getBoolean(key);
+    }
+    function topOfClippingStack(reference,index){
+        var layers=reference.parent.layers;
+        // Inserting between a base and its clipped layers would join or split the stack.
+        for(var i=index-1;i>=0 && isClipped(layers[i]);i--)reference=layers[i];
+        return reference;
+    }
+    function releaseClipping(layer){if(layer.grouped)layer.grouped=false;}
+    function quad(){
+        var r=new ActionReference();r.putEnumerated(stringIDToTypeID('layer'),stringIDToTypeID('ordinal'),stringIDToTypeID('targetEnum'));
+        var d=executeActionGet(r).getObjectValue(stringIDToTypeID('smartObjectMore'));
+        var t=d.getList(stringIDToTypeID('transform')),a=[];for(var i=0;i<t.count;i++)a.push(t.getDouble(i));return a;
+    }
+    function measureMaterial(doc){
+        app.activeDocument=doc;
+        var visible=[];
+        for(var i=0;i<doc.layers.length;i++)if(doc.layers[i].visible)visible.push(doc.layers[i]);
+        if(!visible.length)throw new Error("素材没有可见图层");
+        if(visible.length===1 && visible[0].typename==='ArtLayer' &&
+           (visible[0].kind===LayerKind.NORMAL || visible[0].kind===LayerKind.SMARTOBJECT)){
+            doc.activeLayer=visible[0];
+        }else{
+            doc.artLayers.add();
+            doc.mergeVisibleLayers();
+        }
+        var b=bounds(doc.activeLayer);
+        b=[Math.max(0,b[0]),Math.max(0,b[1]),Math.min(doc.width.as('px'),b[2]),Math.min(doc.height.as('px'),b[3])];
+        if(!(b[2]>b[0] && b[3]>b[1]))throw new Error("可见素材为空，请检查图层");
+        return b;
+    }
+    function transform(layer, plan){
+        app.activeDocument.activeLayer=layer;
+        var d=new ActionDescriptor(),r=new ActionReference(),o=new ActionDescriptor();
+        r.putEnumerated(charIDToTypeID('Lyr '),charIDToTypeID('Ordn'),charIDToTypeID('Trgt'));
+        d.putReference(charIDToTypeID('null'),r);
+        d.putEnumerated(charIDToTypeID('FTcs'),charIDToTypeID('QCSt'),charIDToTypeID('Qcsa'));
+        d.putUnitDouble(charIDToTypeID('Wdth'),charIDToTypeID('#Prc'),plan.percent);
+        d.putUnitDouble(charIDToTypeID('Hght'),charIDToTypeID('#Prc'),plan.percent);
+        o.putUnitDouble(charIDToTypeID('Hrzn'),charIDToTypeID('#Pxl'),plan.dx);
+        o.putUnitDouble(charIDToTypeID('Vrtc'),charIDToTypeID('#Pxl'),plan.dy);
+        d.putObject(charIDToTypeID('Ofst'),charIDToTypeID('Ofst'),o);
+        executeAction(charIDToTypeID('Trnf'),d,DialogModes.NO);
+    }
+    function makeLayerDocument(){
+        // Photoshop's Duplicate Layer → New keeps the canvas, color settings and layer coordinates.
+        var d=new ActionDescriptor(),documentRef=new ActionReference(),layerRef=new ActionReference();
+        documentRef.putClass(charIDToTypeID('Dcmn'));
+        layerRef.putEnumerated(charIDToTypeID('Lyr '),charIDToTypeID('Ordn'),charIDToTypeID('Trgt'));
+        d.putReference(charIDToTypeID('null'),documentRef);
+        d.putReference(charIDToTypeID('Usng'),layerRef);
+        executeAction(charIDToTypeID('Mk  '),d,DialogModes.NO);
+        return app.activeDocument;
+    }
+    function saveLayerDocument(file){
+        var d=new ActionDescriptor(),format=new ActionDescriptor();
+        format.putBoolean(stringIDToTypeID('maximizeCompatibility'),true);
+        d.putObject(charIDToTypeID('As  '),stringIDToTypeID('largeDocumentFormat'),format);
+        d.putPath(charIDToTypeID('In  '),file);
+        d.putBoolean(charIDToTypeID('Cpy '),true);
+        d.putBoolean(stringIDToTypeID('layers'),true);
+        d.putBoolean(stringIDToTypeID('embedProfiles'),true);
+        executeAction(charIDToTypeID('save'),d,DialogModes.NO);
+    }
+    function placeEmbedded(doc,file){
+        app.activeDocument=doc;
+        var d=new ActionDescriptor();
+        d.putPath(charIDToTypeID('null'),file);
+        d.putEnumerated(charIDToTypeID('FTcs'),charIDToTypeID('QCSt'),charIDToTypeID('Qcsa'));
+        executeAction(charIDToTypeID('Plc '),d,DialogModes.NO);
+        return doc.activeLayer;
+    }
+    function embedAlignedPortrait(work,portrait,file){
+        var canvas=null,width=work.width.as('px'),height=work.height.as('px');
+        try{
+            work.activeLayer=portrait;
+            canvas=makeLayerDocument();
+            if(canvas.width.as('px')!==width || canvas.height.as('px')!==height){
+                throw new Error('人物智能对象的内部画布与底模尺寸不一致');
+            }
+            saveLayerDocument(file);
+            canvas.close(SaveOptions.DONOTSAVECHANGES);canvas=null;
+
+            var layer=placeEmbedded(work,file),placed=quad();
+            releaseClipping(layer);
+            // Place can introduce a fractional center offset, even on equal-size canvases.
+            if(Math.abs(placed[0])>.01 || Math.abs(placed[1])>.01){
+                layer.translate(UnitValue(-placed[0],'px'),UnitValue(-placed[1],'px'));
+                placed=quad();
+            }
+            var expected=[0,0,width,0,width,height,0,height];
+            for(var i=0;i<expected.length;i++){
+                if(!isFinite(placed[i]) || Math.abs(placed[i]-expected[i])>.05){
+                    throw new Error('人物智能对象未能按底模画布原尺寸置入');
+                }
+            }
+            portrait.remove();
+            return layer;
+        }finally{
+            if(canvas)canvas.close(SaveOptions.DONOTSAVECHANGES);
+        }
+    }
+    function openSourceCopy(file){
+        var opened=null,owned=false;
+        for(var i=0;i<app.documents.length;i++){
+            try{if(app.documents[i].fullName.fsName===file.fsName){opened=app.documents[i];break;}}catch(e){}
+        }
+        if(opened && !opened.saved)throw new Error("素材正在 Photoshop 中修改，请先保存并重新扫描："+decoded(file));
+        if(!opened){opened=app.open(file);owned=true;}
+        try{app.activeDocument=opened;return opened.duplicate('YOUKAI_素材工作副本',false);}
+        finally{if(owned)opened.close(SaveOptions.DONOTSAVECHANGES);}
+    }
+    function render(template, path, file, anchor, settings){
+        var material=null,work=null,folder=null,sourceFile=null,alignedFile=null;
+        function trace(stage){if(settings.trace)settings.trace(stage);}
+        try{
+            trace('打开素材副本');
+            material=openSourceCopy(file);
+            var source={width:Math.round(material.width.as('px')),height:Math.round(material.height.as('px')),
+                        file_size:file.length,mtime_ms:file.modified.getTime()};
+            if(settings.strategy===0)YoukaiCore.validateAnchor(anchor,source);
+            var scratch=new Folder(Folder.temp.fullName+'/YOUKAI-align-'+new Date().getTime()+'-'+Math.floor(Math.random()*1000000000));
+            if(scratch.exists || !scratch.create())throw new Error('无法创建智能对象临时目录');
+            folder=scratch;
+            sourceFile=new File(folder.fullName+'/原始素材.psb');
+            alignedFile=new File(folder.fullName+'/YOUKAI-人物.psb');
+            trace('保留素材图层');
+            app.activeDocument=material;
+            // Save the layered document before merging its disposable measurement copy.
+            saveLayerDocument(sourceFile);
+            trace('测量可见素材');
+            var sb=measureMaterial(material);
+            material.close(SaveOptions.DONOTSAVECHANGES);material=null;
+            app.activeDocument=template;
+            trace('复制模板');
+            work=template.duplicate('YOUKAI_'+decoded(file),false);
+            app.activeDocument=work;
+            var reference=layerAt(work,path),rb=bounds(reference);
+            var insertion=topOfClippingStack(reference,path[path.length-1]);
+            var parent=reference.parent;
+            while(parent.typename!=='Document'){
+                if(!parent.visible)throw new Error("参考人物所在组已隐藏，请先显示该组或选择其他人物层");
+                parent=parent.parent;
+            }
+            trace('置入分层素材智能对象');
+            work.activeLayer=insertion;
+            var placed=placeEmbedded(work,sourceFile);
+            placed.move(insertion,ElementPlacement.PLACEBEFORE);
+            releaseClipping(placed);
+            if(settings.hideReference)reference.visible=false;
+            work.activeLayer=placed;
+            var before=quad(),sourceCanvas=[0,0,source.width,0,source.width,source.height,0,source.height];
+            var topLeft=YoukaiCore.mapQuad(sourceCanvas,before,sb[0],sb[1]);
+            var bottomRight=YoukaiCore.mapQuad(sourceCanvas,before,sb[2],sb[3]);
+            var pb=[topLeft.x,topLeft.y,bottomRight.x,bottomRight.y],plan;
+            var pivot={x:(before[0]+before[2]+before[4]+before[6])/4,y:(before[1]+before[3]+before[5]+before[7])/4};
+            if(settings.strategy===0){
+                plan=YoukaiCore.plan(sb,pb,anchor,settings.target,settings.scale/100,pivot);
+            }else{
+                var ratio=settings.strategy===1?(rb[3]-rb[1])/(pb[3]-pb[1]):1;
+                ratio*=settings.scale/100;
+                if(!isFinite(ratio)||ratio<=0)throw new Error("参考层或缩放参数无效");
+                plan={percent:ratio*100,dx:settings.target.center+settings.target.offsetX-
+                    (pivot.x+((pb[0]+pb[2])/2-pivot.x)*ratio),dy:settings.target.top+settings.target.offsetY-(pivot.y+(pb[1]-pivot.y)*ratio)};
+            }
+            trace('变换人物');
+            transform(placed,plan);
+            var residual=null;
+            if(settings.strategy===0){
+                var mapped=YoukaiCore.mapQuad(before,quad(),plan.importedAnchorX,plan.importedAnchorY);
+                var correction={percent:100,dx:settings.target.center+settings.target.offsetX-mapped.x,dy:settings.target.chin+settings.target.offsetY-mapped.y};
+                if(Math.abs(correction.dx)>.05 || Math.abs(correction.dy)>.05)transform(placed,correction);
+                mapped=YoukaiCore.mapQuad(before,quad(),plan.importedAnchorX,plan.importedAnchorY);
+                residual={x:mapped.x-settings.target.center-settings.target.offsetX,y:mapped.y-settings.target.chin-settings.target.offsetY};
+                if(Math.abs(residual.x)>1 || Math.abs(residual.y)>1)throw new Error("Photoshop 实际变换偏差超过 1px，请检查智能对象或模板");
+            }
+            trace('嵌入固定画布的人物智能对象');
+            var name=decoded(file).replace(/\.[^.]+$/,'')+' [YOUKAI]';
+            placed.name='原始素材 · '+decoded(file);
+            placed=embedAlignedPortrait(work,placed,alignedFile);
+            placed.name=name;
+            work.activeLayer=placed;
+            return {doc:work,layer:placed,plan:plan,residual:residual,sourceBounds:sb,placedBounds:pb};
+        }catch(e){if(work){try{work.close(SaveOptions.DONOTSAVECHANGES);}catch(ignore){}}throw e;}
+        finally{
+            if(material){try{material.close(SaveOptions.DONOTSAVECHANGES);}catch(ignore2){}}
+            if(sourceFile && sourceFile.exists)sourceFile.remove();
+            if(alignedFile && alignedFile.exists)alignedFile.remove();
+            if(folder)folder.remove();
+            app.activeDocument=template;
+        }
+    }
+    function save(doc,folder,name,format){
+        var file=new File(folder.fsName+'/'+name+'.'+format.toLowerCase());
+        if(file.exists)throw new Error("输出文件已存在："+file.fsName);
+        app.activeDocument=doc;
+        if(format==='PSD'){
+            var psd=new PhotoshopSaveOptions();psd.layers=true;psd.alphaChannels=true;
+            doc.saveAs(file,psd,true,Extension.LOWERCASE);return;
+        }
+        var copy=doc.duplicate('YOUKAI_导出副本',true);
+        try{
+            app.activeDocument=copy;
+            if(copy.mode!==DocumentMode.RGB)copy.changeMode(ChangeMode.RGB);
+            copy.bitsPerChannel=BitsPerChannelType.EIGHT;
+            if(format==='PNG'){
+                var png=new PNGSaveOptions();png.compression=5;png.interlaced=false;
+                copy.saveAs(file,png,true,Extension.LOWERCASE);
+            }else{
+                copy.flatten();var jpg=new JPEGSaveOptions();jpg.quality=12;
+                copy.saveAs(file,jpg,true,Extension.LOWERCASE);
+            }
+        }finally{copy.close(SaveOptions.DONOTSAVECHANGES);app.activeDocument=doc;}
+    }
+    return {render:render,save:save,bounds:bounds,decoded:decoded,layerAt:layerAt};
+})();

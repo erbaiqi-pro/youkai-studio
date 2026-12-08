@@ -1,0 +1,82 @@
+/* ES3-compatible, shared by Photoshop and the coordinate regression tests. */
+var YoukaiCore = (function () {
+    function finite(n) { return typeof n === "number" && isFinite(n); }
+    function fail(message) { throw new Error(message); }
+    function validateAnchor(a, source) {
+        if (!a || !a.detected) fail("未识别到可靠人脸，请重新扫描或校对锚点");
+        if (a.quality !== "landmarks" && a.quality !== "manual") fail("发顶或人脸需要人工校对，请打开素材目录中的校对页面");
+        var s = a.source;
+        if (!s || s.coordinate_space !== "source_canvas_px") fail("旧版索引已停用，请重新扫描");
+        if (s.width !== source.width || s.height !== source.height || s.file_size !== source.file_size ||
+            !finite(s.mtime_ms) || Math.abs(s.mtime_ms - source.mtime_ms) > 2000) fail("素材已变化，锚点索引过期，请重新扫描。索引/当前："+
+                s.width+"x"+s.height+" / "+source.width+"x"+source.height+"；字节 "+s.file_size+" / "+source.file_size+"；时间 "+s.mtime_ms+" / "+source.mtime_ms);
+        if (!finite(a.chin_y) || !finite(a.head_top_y) || !finite(a.face_center_x) ||
+            a.head_top_y < 0 || a.chin_y <= a.head_top_y || a.chin_y >= s.height ||
+            a.face_center_x < 0 || a.face_center_x >= s.width) fail("锚点坐标无效");
+    }
+    function plan(sourceBounds, placedBounds, anchor, target, modifier, pivot) {
+        var sw = sourceBounds[2]-sourceBounds[0], sh = sourceBounds[3]-sourceBounds[1];
+        var pw = placedBounds[2]-placedBounds[0], ph = placedBounds[3]-placedBounds[1];
+        if (sw <= 0 || sh <= 0 || pw <= 0 || ph <= 0) fail("素材图层为空");
+        var sx = pw/sw, sy = ph/sh;
+        if (Math.abs(sx-sy) > Math.max(sx, sy)*.005) fail("复制后素材比例发生变化，无法可靠换算锚点");
+        var sourceHead = anchor.chin_y-anchor.head_top_y;
+        var height = target.chin-target.top;
+        if (!(height > 0 && sourceHead > 0 && modifier > 0)) fail("发顶线必须高于下巴线，缩放必须大于零");
+        var ratio = height/(sourceHead*sy)*modifier;
+        var x = placedBounds[0]+(anchor.face_center_x-sourceBounds[0])*sx;
+        var y = placedBounds[1]+(anchor.chin_y-sourceBounds[1])*sy;
+        var pivotX=pivot?pivot.x:placedBounds[0],pivotY=pivot?pivot.y:placedBounds[1];
+        var dx = target.center+target.offsetX-(pivotX+(x-pivotX)*ratio);
+        var dy = target.chin+target.offsetY-(pivotY+(y-pivotY)*ratio);
+        if (!finite(ratio) || ratio <= 0 || ratio > 100 || !finite(dx) || !finite(dy)) fail("缩放参数超出有效范围");
+        return {percent:ratio*100, dx:dx, dy:dy, importedAnchorX:x, importedAnchorY:y,
+                pivotX:pivotX, pivotY:pivotY};
+    }
+    function mapQuad(before,after,x,y){
+        var ax=before[2]-before[0],ay=before[3]-before[1],bx=before[6]-before[0],by=before[7]-before[1];
+        var determinant=ax*by-ay*bx;if(Math.abs(determinant)<.000001)fail("智能对象变换矩阵无效");
+        var px=x-before[0],py=y-before[1],u=(px*by-py*bx)/determinant,v=(ax*py-ay*px)/determinant;
+        return {x:after[0]+u*(after[2]-after[0])+v*(after[6]-after[0]),y:after[1]+u*(after[3]-after[1])+v*(after[7]-after[1])};
+    }
+    // Parse JSON without eval (ExtendScript versions may not provide JSON.parse).
+    function parseJSON(text) {
+        var at=0, c=" ";
+        function next(){c=text.charAt(at++);return c;}
+        function space(){while(c && c <= " ")next();}
+        function string(){
+            var s="", hex, i, n, escapes={'"':'"',"\\":"\\","/":"/","b":"\b","f":"\f","n":"\n","r":"\r","t":"\t"};
+            while(next()){
+                if(c==='"'){next();return s;}
+                if(c==='\\'){
+                    next();
+                    if(c==='u'){hex="";for(i=0;i<4;i++){next();hex+=c;}if(!/^[0-9a-fA-F]{4}$/.test(hex))fail("JSON Unicode 无效");s+=String.fromCharCode(parseInt(hex,16));}
+                    else if(escapes.hasOwnProperty(c))s+=escapes[c];else fail("JSON 转义无效");
+                }else{if(c<' ')fail("JSON 字符串无效");s+=c;}
+            }fail("JSON 字符串不完整");
+        }
+        function value(){
+            space();var out,key,n="",word,i;
+            if(c==='"')return string();
+            if(c==='{'){
+                out={};next();space();if(c==='}'){next();return out;}
+                while(c){if(c!=='"')fail("JSON 属性无效");key=string();if(key==='__proto__')fail("JSON 属性不支持");space();if(c!==':')fail("JSON 缺少冒号");next();out[key]=value();space();if(c==='}'){next();return out;}if(c!==',')fail("JSON 缺少逗号");next();space();}
+            }else if(c==='['){
+                out=[];next();space();if(c===']'){next();return out;}
+                while(c){out.push(value());space();if(c===']'){next();return out;}if(c!==',')fail("JSON 数组无效");next();}
+            }else if(c==='-' || (c>='0'&&c<='9')){
+                while(c && /[0-9eE+\-.]/.test(c)){n+=c;next();}
+                if(!/^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/.test(n) || !isFinite(Number(n)))fail("JSON 数字无效");return Number(n);
+            }else{
+                word="";
+                if(c==='t')word="true";else if(c==='f')word="false";else if(c==='n')word="null";
+                if(word){
+                    for(i=0;i<word.length;i++){if(c!==word.charAt(i))fail("JSON 值无效，位置 "+at);next();}
+                    if(word==='true')return true;if(word==='false')return false;return null;
+                }
+            }fail("JSON 格式无效");
+        }
+        text=text.replace(/^\uFEFF/, "");next();var result=value();space();if(c)fail("JSON 含多余内容");return result;
+    }
+    return {plan:plan, mapQuad:mapQuad, validateAnchor:validateAnchor, parseJSON:parseJSON};
+})();

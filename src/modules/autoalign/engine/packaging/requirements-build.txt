@@ -1,0 +1,5 @@
+# Python 3.8 x64; application dependencies are in ../requirements.txt.
+Cython==3.0.12
+PyInstaller==6.21.0
+wheel==0.45.1
+# Also required locally: Zig 0.16.0, Node, Adobe ExtendScript Debugger, Inno Setup 6.
