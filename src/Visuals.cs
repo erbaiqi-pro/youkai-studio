@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
@@ -32,6 +32,7 @@ namespace Youkai
                 if(id==6){g.DrawLines(p,new[]{new Point(10,24),new Point(10,52),new Point(54,52),new Point(54,18),new Point(30,18),new Point(24,12),new Point(10,12),new Point(10,24)});}
                 if(id==8){g.DrawRectangle(p,9,12,46,34);g.DrawLine(p,32,46,32,57);g.DrawLine(p,19,58,45,58);g.DrawLine(p,18,23,44,23);g.DrawLine(p,18,32,36,32);}
                 if(id==7){g.DrawRectangle(p,10,15,34,40);g.DrawLines(p,new[]{new Point(21,7),new Point(54,7),new Point(54,44)});g.DrawLine(p,20,35,35,35);}
+                if(id==10){g.DrawRectangle(p,9,12,27,40);g.DrawRectangle(p,37,17,18,35);g.DrawLine(p,15,43,30,43);g.DrawLine(p,42,44,50,44);}
                 if(id==9){g.DrawLines(p,new[]{new Point(35,10),new Point(11,10),new Point(11,54),new Point(35,54)});g.DrawLine(p,24,32,56,32);g.DrawLines(p,new[]{new Point(46,22),new Point(56,32),new Point(46,42)});}
             }g.Restore(state);
         }

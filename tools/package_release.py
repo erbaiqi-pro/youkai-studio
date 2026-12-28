@@ -25,7 +25,7 @@ repository=ROOT/'update-repository.txt'
 licenses=destination/'第三方许可/集成运行库'
 licenses.mkdir(parents=True,exist_ok=True)
 records=[]
-for package in ('PySide6','PySide6-Essentials','shiboken6','openpyxl','et-xmlfile','pypdf','numpy','Pillow'):
+for package in ('PySide6','PySide6-Essentials','shiboken6','openpyxl','et-xmlfile','pypdf','numpy','Pillow','opencv-contrib-python'):
     try:
         distribution=importlib.metadata.distribution(package)
         records.append(dict(name=package,version=distribution.version))

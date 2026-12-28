@@ -98,6 +98,26 @@ def run(args):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--proof-check"]:
+        # Non-interactive local batch entry, also used for packaged engine regression tests.
+        from pdfcheck.core import Options, compare_pdfs
+        from pdfcheck.feedback import read_feedback, sheet_references
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--proof-check", nargs=3, required=True, metavar=("OLD", "NEW", "OUTPUT"))
+        parser.add_argument("--feedback")
+        parser.add_argument("--pdf",action="store_true")
+        parser.add_argument("--auto", action="store_true")
+        batch = parser.parse_args()
+        old, new, folder = batch.proof_check
+        if Path(folder).exists():
+            sys.exit(2)
+        plan = read_feedback(batch.feedback) if batch.feedback else ""
+        refs = sheet_references(batch.feedback) if batch.feedback else {}
+        result = compare_pdfs(old, new, folder, Options(proof=True, feedback=plan, pairing="auto" if batch.auto else "index"),references=refs)
+        if batch.pdf:
+            from pdfcheck.pdf_report import export_pdf
+            export_pdf(result,folder,Path(folder)/"核对报告.pdf")
+        sys.exit(0)
     parser = argparse.ArgumentParser()
     parser.add_argument("--module", choices=("pdf", "autoalign"), required=True)
     parser.add_argument("--parent", type=int, required=True)

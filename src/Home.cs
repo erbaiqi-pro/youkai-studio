@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -79,10 +79,11 @@ namespace Youkai
                 "PDF 比对 对比 校样 印前 差异 验证",
                 "PDF 删除 删页 作废 移除 精简",
                 "PDF PPT PPTX PowerPoint 转换 合并 幻灯片 演示",
-                "AI Illustrator PDF 转换 画板 预设 导出"
+                "AI Illustrator PDF 转换 画板 预设 导出",
+                "卡鉴 图鉴 正面 背面 卡种 卡名 卡号 Excel 图片 命名 配对"
             };
-            int[] icons={1,2,3,7,8,9};
-            string[] hints={"匹配卡号与素材文件","扫描锚点与批量试铺","比对两版 PDF","按清单匹配并删页","合并并导出图片版 PPT","按预设批量导出画板"};
+            int[] icons={1,2,3,7,8,9,10};
+            string[] hints={"匹配卡号与素材文件","扫描锚点与批量试铺","比对两版 PDF","按清单匹配并删页","合并并导出图片版 PPT","按预设批量导出画板","自动配对正背面，输出卡鉴"};
             tools = keywords.Select((value, index) => new Tool { Id=index+1, Title=titles[index+1], Keywords=value, Icon=icons[index], Hint=hints[index] }).ToArray();
             shortcutFile=Path.Combine(dataRoot,"home-shortcuts.txt");
             shortcuts=LoadShortcuts();

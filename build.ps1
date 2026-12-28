@@ -25,11 +25,12 @@ foreach ($src in Get-ChildItem -LiteralPath "$taskRoot\src" -Filter '*.cs') {$co
 foreach ($src in Get-ChildItem -LiteralPath "$taskRoot\src\modules\assets" -Filter '*.cs') {$compilerArgs += $src.FullName}
 foreach ($src in Get-ChildItem -LiteralPath "$taskRoot\src\modules\pdfppt" -Filter '*.cs') {$compilerArgs += $src.FullName}
 foreach ($src in Get-ChildItem -LiteralPath "$taskRoot\src\modules\aipdf" -Filter '*.cs') {$compilerArgs += $src.FullName}
+foreach ($src in Get-ChildItem -LiteralPath "$taskRoot\src\modules\cardguide" -Filter '*.cs') {$compilerArgs += $src.FullName}
 $compilerArgs += $taskVersionSource
 & $compiler @compilerArgs
 if ($LASTEXITCODE -ne 0) {throw 'YOUKAI shell compilation failed'}
 if (!$SkipWorker) {
-    & $PythonPath -m PyInstaller --noconfirm --clean --onedir --windowed --name YOUKAI.Worker --distpath "$taskRoot\build\worker" --workpath "$taskRoot\build\freeze" --specpath "$taskRoot\build" --paths "$taskRoot\src\modules" --paths "$taskRoot\dev_dependencies\pdfium-python" --icon "$taskRoot\assets\youkai.ico" --hidden-import pdfcheck.gui --hidden-import autoalign.launcher_ui --collect-all pypdfium2 --collect-all pypdfium2_raw --copy-metadata pypdf --exclude-module matplotlib --exclude-module scipy --exclude-module pandas --exclude-module reportlab --exclude-module IPython --exclude-module pytest --exclude-module notebook --exclude-module cv2 --exclude-module PyQt6 --exclude-module PySide6 "$taskRoot\src\worker.py"
+    & $PythonPath -m PyInstaller --noconfirm --clean --onedir --windowed --name YOUKAI.Worker --distpath "$taskRoot\build\worker" --workpath "$taskRoot\build\freeze" --specpath "$taskRoot\build" --paths "$taskRoot\src\modules" --paths "$taskRoot\dev_dependencies\pdfium-python" --icon "$taskRoot\assets\youkai.ico" --hidden-import pdfcheck.gui --hidden-import autoalign.launcher_ui --collect-all pypdfium2 --collect-all pypdfium2_raw --copy-metadata pypdf --exclude-module matplotlib --exclude-module scipy --exclude-module pandas --exclude-module reportlab --exclude-module IPython --exclude-module pytest --exclude-module notebook --hidden-import cv2 --exclude-module PyQt6 --exclude-module PySide6 "$taskRoot\src\worker.py"
     if ($LASTEXITCODE -ne 0) {throw 'Worker packaging failed'}
 }
 if (!$SkipWorker -and !$SkipRemover) {

@@ -6,6 +6,7 @@ import json
 import math
 import re
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -15,6 +16,10 @@ import numpy as np
 import pypdfium2 as pdfium
 from PIL import Image, ImageDraw
 from pypdf import PdfReader
+
+from .proofs import image_dimensions, motion_label, parse_plan, proof_regions, summarize_proofs
+from .evidence import PROOF_REVISION, classify_sampling, measure_angle, measure_brightness
+from .card_ids import check_family
 
 
 LIMITATION = (
@@ -35,8 +40,12 @@ class Options:
     min_pixels: int = 2
     pairing: str = "index"
     max_pixels: int = 24000000
+    proof: bool = False
+    feedback: str = ""
 
     def validate(self):
+        if self.feedback.strip() and not self.proof:
+            raise ValueError("反馈清单仅用于效果图模式。")
         if not 72 <= self.dpi <= 1200:
             raise ValueError("分辨率应为 72 至 1200 DPI。")
         if not 0 <= self.tolerance <= 80 or not 1 <= self.min_pixels <= 10000:
@@ -145,12 +154,14 @@ def load_full_page(document, index):
     return page
 
 
-def page_descriptor(page):
+def page_descriptor(page, thumbnail=True):
     textpage = page.get_textpage()
     try:
         text = textpage.get_text_bounded().replace("\r\n", "\n").replace("\r", "\n")
     finally:
         textpage.close()
+    if not thumbnail:
+        return {"text": text, "size": tuple(page.get_size())}
     im = render(page, 24)
     # Matching thumbnails are only hints; all paired pages are compared at full resolution.
     im.thumbnail((64, 64))
@@ -275,10 +286,16 @@ def save_result(result, directory):
     temp.replace(target)
 
 
+def _save_png(path, image):
+    image.save(path, compress_level=1)
+    return digest_file(path)
+
+
 def compare_pdfs(old_path, new_path, directory, options=None,
-                 progress: Optional[Callable] = None, cancelled: Optional[Callable] = None):
+                 progress: Optional[Callable] = None, cancelled: Optional[Callable] = None, references=None):
     options = options or Options()
     options.validate()
+    plan = parse_plan(options.feedback)
     old_path, new_path, directory = Path(old_path).resolve(), Path(new_path).resolve(), Path(directory).resolve()
     if not old_path.is_file() or not new_path.is_file():
         raise ValueError("请选择存在的两个 PDF 文件。")
@@ -298,9 +315,22 @@ def compare_pdfs(old_path, new_path, directory, options=None,
               "created": datetime.now().astimezone().isoformat(timespec="seconds"),
               "options": asdict(options), "limitations": LIMITATION, "warnings": [], "pages": [],
               "document_changes": [], "complete": False}
+    if options.proof:
+        result["proof_revision"]=PROOF_REVISION
+    if references:
+        result["references"] = references
     for role, path in (("old", old_path), ("new", new_path)):
+        if cancelled and cancelled():
+            raise Cancelled()
         result[role] = {"path": str(path), "name": path.name, "sha256": digest_file(path), "bytes": path.stat().st_size}
     docs, readers = [], []
+    writers = ThreadPoolExecutor(max_workers=3) if options.proof else None
+    pending = []
+
+    def flush_images():
+        for page_item, suffix, job in pending:
+            page_item.setdefault("image_hashes", {})[suffix] = job.result()
+        pending.clear()
     try:
         for path in (old_path, new_path):
             try:
@@ -317,6 +347,8 @@ def compare_pdfs(old_path, new_path, directory, options=None,
                 raise ValueError("无法读取 PDF：%s\n%s" % (path.name, exc)) from exc
         if not len(docs[0]) or not len(docs[1]):
             raise ValueError("PDF 没有可比较的页面。")
+        if plan and max(plan) > len(docs[0]):
+            raise ValueError("反馈中的旧页码 %d 超出总页数 %d，请检查卡号与页码对应关系。" % (max(plan), len(docs[0])))
         descriptors = [[], []]
         num_pages = sum(len(doc) for doc in docs)
         scanned = 0
@@ -325,7 +357,7 @@ def compare_pdfs(old_path, new_path, directory, options=None,
                 tick("读取%s：第 %s / %s 页" % ("旧版" if side == 0 else "新版", i+1, len(doc)), scanned / num_pages * 20)
                 page = load_full_page(doc, i)
                 try:
-                    descriptors[side].append(page_descriptor(page))
+                    descriptors[side].append(page_descriptor(page, options.pairing == "auto"))
                 finally:
                     page.close()
                 scanned += 1
@@ -336,6 +368,17 @@ def compare_pdfs(old_path, new_path, directory, options=None,
         if options.pairing == "auto":
             result["warnings"].append("启用了自动页面匹配，请核对每组旧版 / 新版页码。重排页面可能显示为删除与新增。")
         pairs = pair_pages(*descriptors, options.pairing)
+        if plan:
+            tick("在本地抽查卡号系列与反馈",20)
+            def preview(side,index):
+                page=load_full_page(docs[side],index)
+                try:
+                    w,h=page.get_size()
+                    return render(page,min(144,72*min(1090/w,577/h)))
+                finally:
+                    page.close()
+            result["code_check"]=check_family(plan,pairs,descriptors,preview)
+            tick("核对反馈页码",20)
         for index, (oi, ni) in enumerate(pairs):
             tick("比较第 %s / %s 组页面" % (index+1, len(pairs)), 20 + index / len(pairs) * 77)
             changes = []
@@ -358,31 +401,52 @@ def compare_pdfs(old_path, new_path, directory, options=None,
                         images.append(render(page, effective_dpi))
                     finally:
                         page.close()
-            a, b, diff, regions, pixels = difference_regions(*images, options.tolerance, options.min_pixels)
+            if options.proof:
+                a, b, diff, regions, pixels = proof_regions(*images)
+            else:
+                a, b, diff, regions, pixels = difference_regions(*images, options.tolerance, options.min_pixels)
             if oi is None or ni is None:
                 changes.append({"kind": "页面", "title": "新增页面" if oi is None else "删除页面",
                                 "before": oi+1 if oi is not None else None, "after": ni+1 if ni is not None else None,
                                 "bbox": [0, 0, a.width, a.height]})
             else:
                 for r in regions:
-                    changes.append({"kind": "画面", "title": "画面变化（%s 个像素）" % r["pixels"], **r})
-                if pixels and not regions:
+                    title = "画面变化（%s 个像素）" % r["pixels"]
+                    if options.proof:
+                        title = motion_label(r.get("motion")) or "局部变化 · 约 %s px" % r["pixels"]
+                    changes.append({"kind": "画面", "title": title, **r})
+                if not options.proof and pixels and not regions:
                     result["warnings"].append("第 %s 组存在 %s 个超过容差的像素，但被最小像素设置过滤；请用严格模式复查。" % (index+1, pixels))
                 elif pixels > sum(r["pixels"] for r in regions):
                     result["warnings"].append("第 %s 组有零星像素被最小像素设置过滤。" % (index+1))
                 changes.extend(text_changes(da["text"], db["text"]))
                 changes.extend(value_changes(prepress_page(readers[0].pages[oi]), prepress_page(readers[1].pages[ni])))
             prefix = "%04d" % (index+1)
-            for suffix, im in (("old", a), ("new", b), ("diff", diff)):
-                im.save(directory / (prefix + "_" + suffix + ".png"))
             item = {"old_page": oi+1 if oi is not None else None, "new_page": ni+1 if ni is not None else None,
                     "width": a.width, "height": a.height, "dpi": effective_dpi, "changed_pixels": pixels,
                     "changed_ratio": round(pixels / (a.width * a.height), 8), "warning": warning,
                     "images": {s: prefix + "_" + s + ".png" for s in ("old", "new", "diff")}, "changes": changes,
                     "text_layer": [bool(d and d["text"].strip()) for d in (da, db)]}
+            # Only PNG encoding runs in parallel. PDFium is kept on the comparison thread.
+            flush_images()
+            for suffix, im in (("old", a), ("new", b), ("diff", diff)):
+                path = directory / item["images"][suffix]
+                if writers:
+                    pending.append((item, suffix, writers.submit(_save_png, path, im)))
+                else:
+                    im.save(path, compress_level=6)
+            if options.proof and oi is not None and ni is not None:
+                item["source_sizes"] = [image_dimensions(readers[0].pages[oi]), image_dimensions(readers[1].pages[ni])]
+                classify_sampling(item,a,b)
+                measure_angle(item,a,b,diff,plan.get(oi+1))
+                measure_brightness(item,a,b,plan.get(oi+1))
             if not any(item["text_layer"]):
                 item["warning"] += " 无可提取文字层：本组仍已比较画面；转曲字无法生成文字替换清单。"
             result["pages"].append(item)
+        flush_images()
+        if options.proof:
+            tick("归纳共性区域并对照反馈清单", 97)
+            summarize_proofs(result, plan)
         # Detect files being replaced during a run. Never label a mixed snapshot as complete.
         for role, path in (("old", old_path), ("new", new_path)):
             if digest_file(path) != result[role]["sha256"]:
@@ -396,6 +460,8 @@ def compare_pdfs(old_path, new_path, directory, options=None,
             progress("比较完成，请逐项复核。", 100)
         return result
     finally:
+        if writers:
+            writers.shutdown(wait=True)
         for doc in reversed(docs):
             doc.close()
         for reader in readers:
